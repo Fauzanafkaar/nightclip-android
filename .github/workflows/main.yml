@@ -446,5 +446,78 @@ jobs:
 
               @Override
               protected void onDestroy() {
-                  if (web != null) {
-        
+                                if (web != null) {
+                      web.stopLoading();
+                      web.destroy();
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF_NC
+          mkdir -p $(dirname app/src/main/res/values/values.xml)
+          cat > app/src/main/res/values/values.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">NightClip AI</string>
+              <string name="server_title">Alamat server NightClip</string>
+              <string name="server_message">Masukkan URL server NightClip Anda, misalnya https://nama-space.hf.space atau http://192.168.1.10:7860</string>
+              <string name="save">Simpan</string>
+              <string name="cancel">Batal</string>
+              <string name="invalid_url">URL tidak valid. Gunakan awalan http:// atau https://</string>
+              <string name="load_failed">Tidak dapat terhubung ke server.\nPeriksa koneksi internet dan alamat server.</string>
+              <string name="retry">Coba lagi</string>
+              <string name="change_server">Ganti server</string>
+              <string name="download_started">Mengunduh ke folder Download…</string>
+              <string name="download_failed">Gagal memulai unduhan</string>
+              <string name="chooser_title">Pilih video</string>
+
+              <color name="bg">#0B0D14</color>
+              <color name="purple">#9B7BFF</color>
+              <color name="icon_bg">#7654DF</color>
+
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+                  <item name="android:colorAccent">@color/purple</item>
+              </style>
+              <style name="DialogTheme" parent="android:Theme.Material.Dialog.Alert">
+                  <item name="android:colorAccent">@color/purple</item>
+              </style>
+          </resources>
+          EOF_NC
+          mkdir -p $(dirname app/src/main/res/drawable/ic_fg.xml)
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <!-- Bulan sabit -->
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M60,30 A24,24 0 1,0 60,78 A19,19 0 1,1 60,30 Z" />
+              <!-- Segitiga play -->
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M52,43 L70,54 L52,65 Z" />
+          </vector>
+          EOF_NC
+          mkdir -p $(dirname app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml)
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF_NC
+
+      - name: Build debug APK
+        run: gradle assembleDebug -PSERVER_URL="${{ github.event.inputs.server_url }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NightClipAI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
