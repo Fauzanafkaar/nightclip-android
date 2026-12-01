@@ -1,0 +1,522 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "URL server NightClip (opsional)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Buat file proyek Android
+        run: |
+          mkdir -p $(dirname settings.gradle)
+          cat > settings.gradle <<'EOF_NC'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "NightClipAI"
+          include ':app'
+          EOF_NC
+          mkdir -p $(dirname build.gradle)
+          cat > build.gradle <<'EOF_NC'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF_NC
+          mkdir -p $(dirname app/build.gradle)
+          cat > app/build.gradle <<'EOF_NC'
+          plugins {
+              id 'com.android.application'
+          }
+
+          // URL server default (opsional). Contoh: gradle assembleDebug -PSERVER_URL=https://user-nightclip.hf.space
+          def serverUrl = (project.findProperty('SERVER_URL') ?: '').toString()
+
+          android {
+              namespace 'com.nightclip.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.nightclip.app'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0.0'
+                  buildConfigField 'String', 'DEFAULT_SERVER_URL', "\"${serverUrl}\""
+              }
+
+              buildFeatures {
+                  buildConfig true
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF_NC
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_NC
+          mkdir -p $(dirname app/src/main/java/com/nightclip/app/MainActivity.java)
+          cat > app/src/main/java/com/nightclip/app/MainActivity.java <<'EOF_NC'
+          package com.nightclip.app;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.DownloadManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.webkit.CookieManager;
+          import android.webkit.URLUtil;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          /**
+           * Pembungkus WebView untuk NightClip AI. Tanpa dependensi AndroidX.
+           * Memuat server NightClip (FastAPI) yang alamatnya disimpan di SharedPreferences.
+           */
+          public class MainActivity extends Activity {
+
+              private static final int REQ_FILE = 1001;
+              private static final String PREFS = "nightclip";
+              private static final String KEY_URL = "server_url";
+
+              private WebView web;
+              private ProgressBar progress;
+              private LinearLayout errorBox;
+              private TextView settingsBtn;
+              private ValueCallback<Uri[]> filePathCallback;
+              private boolean hadError = false;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  // Layar tetap menyala agar upload/proses panjang tidak terputus.
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  buildUi();
+                  configureWebView();
+
+                  if (savedInstanceState != null) {
+                      web.restoreState(savedInstanceState);
+                  } else {
+                      String url = serverUrl();
+                      if (url.isEmpty()) {
+                          askServerUrl(false);
+                      } else {
+                          web.loadUrl(url);
+                      }
+                  }
+              }
+
+              // ---------- UI ----------
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+              }
+
+              private void buildUi() {
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.parseColor("#0B0D14"));
+
+                  web = new WebView(this);
+                  web.setBackgroundColor(Color.parseColor("#0B0D14"));
+                  root.addView(web, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  progress.setMax(100);
+                  progress.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+                  pl.gravity = Gravity.TOP;
+                  root.addView(progress, pl);
+
+                  // Tombol kecil pengaturan server (pojok kiri bawah, samar).
+                  settingsBtn = new TextView(this);
+                  settingsBtn.setText("⚙");
+                  settingsBtn.setTextColor(Color.WHITE);
+                  settingsBtn.setTextSize(18);
+                  settingsBtn.setGravity(Gravity.CENTER);
+                  settingsBtn.setAlpha(0.45f);
+                  GradientDrawable circle = new GradientDrawable();
+                  circle.setShape(GradientDrawable.OVAL);
+                  circle.setColor(Color.parseColor("#7654DF"));
+                  settingsBtn.setBackground(circle);
+                  settingsBtn.setOnClickListener(v -> askServerUrl(true));
+                  FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(dp(38), dp(38));
+                  sl.gravity = Gravity.BOTTOM | Gravity.START;
+                  sl.setMargins(dp(12), 0, 0, dp(12));
+                  root.addView(settingsBtn, sl);
+
+                  // Layar error.
+                  errorBox = new LinearLayout(this);
+                  errorBox.setOrientation(LinearLayout.VERTICAL);
+                  errorBox.setGravity(Gravity.CENTER);
+                  errorBox.setPadding(dp(28), dp(28), dp(28), dp(28));
+                  errorBox.setBackgroundColor(Color.parseColor("#0B0D14"));
+                  errorBox.setVisibility(View.GONE);
+                  errorBox.setClickable(true);
+
+                  TextView msg = new TextView(this);
+                  msg.setText(R.string.load_failed);
+                  msg.setTextColor(Color.parseColor("#F5F6FB"));
+                  msg.setTextSize(16);
+                  msg.setGravity(Gravity.CENTER);
+                  errorBox.addView(msg);
+
+                  Button retry = new Button(this);
+                  retry.setText(R.string.retry);
+                  retry.setOnClickListener(v -> reload());
+                  LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  bp.topMargin = dp(20);
+                  errorBox.addView(retry, bp);
+
+                  Button change = new Button(this);
+                  change.setText(R.string.change_server);
+                  change.setOnClickListener(v -> askServerUrl(true));
+                  errorBox.addView(change, bp);
+
+                  root.addView(errorBox, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  setContentView(root);
+              }
+
+              // ---------- WebView ----------
+
+              private void configureWebView() {
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(true);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+                  CookieManager.getInstance().setAcceptCookie(true);
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                          hadError = false;
+                          progress.setVisibility(View.VISIBLE);
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          progress.setVisibility(View.GONE);
+                          errorBox.setVisibility(hadError ? View.VISIBLE : View.GONE);
+                      }
+
+                      @Override
+                      public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                          if (req.isForMainFrame()) {
+                              hadError = true;
+                              errorBox.setVisibility(View.VISIBLE);
+                          }
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                          Uri u = req.getUrl();
+                          String server = serverUrl();
+                          if (!server.isEmpty()) {
+                              Uri base = Uri.parse(server);
+                              if (u.getHost() != null && u.getHost().equals(base.getHost())) {
+                                  return false; // tetap di dalam aplikasi
+                              }
+                          }
+                          // Tautan eksternal dibuka di browser.
+                          try {
+                              startActivity(new Intent(Intent.ACTION_VIEW, u));
+                          } catch (Exception ignored) { }
+                          return true;
+                      }
+                  });
+
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onProgressChanged(WebView view, int p) {
+                          progress.setProgress(p);
+                      }
+
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                       FileChooserParams params) {
+                          if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
+                          filePathCallback = callback;
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("video/*");
+                          try {
+                              startActivityForResult(Intent.createChooser(intent,
+                                      getString(R.string.chooser_title)), REQ_FILE);
+                          } catch (Exception e) {
+                              filePathCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+
+                  web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
+                      try {
+                          String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                          DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                          r.setMimeType(mimeType);
+                          r.addRequestHeader("User-Agent", userAgent);
+                          String cookies = CookieManager.getInstance().getCookie(url);
+                          if (cookies != null) r.addRequestHeader("Cookie", cookies);
+                          r.setTitle(name);
+                          r.setNotificationVisibility(
+                                  DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                          r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                          DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                          dm.enqueue(r);
+                          Toast.makeText(this, R.string.download_started, Toast.LENGTH_SHORT).show();
+                      } catch (Exception e) {
+                          Toast.makeText(this, R.string.download_failed, Toast.LENGTH_LONG).show();
+                      }
+                  });
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQ_FILE && filePathCallback != null) {
+                      Uri[] result = null;
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                          result = new Uri[]{data.getData()};
+                      }
+                      filePathCallback.onReceiveValue(result);
+                      filePathCallback = null;
+                  }
+              }
+
+              // ---------- Server URL ----------
+
+              private String serverUrl() {
+                  SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  String saved = p.getString(KEY_URL, null);
+                  if (saved != null && !saved.isEmpty()) return saved;
+                  return BuildConfig.DEFAULT_SERVER_URL;
+              }
+
+              private void askServerUrl(boolean cancelable) {
+                  final EditText input = new EditText(this);
+                  input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                  input.setSingleLine(true);
+                  input.setHint("https://");
+                  String cur = serverUrl();
+                  if (!cur.isEmpty()) {
+                      input.setText(cur);
+                      input.setSelection(cur.length());
+                  }
+                  FrameLayout box = new FrameLayout(this);
+                  box.setPadding(dp(20), dp(8), dp(20), 0);
+                  box.addView(input);
+
+                  AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.DialogTheme)
+                          .setTitle(R.string.server_title)
+                          .setMessage(R.string.server_message)
+                          .setView(box)
+                          .setCancelable(cancelable)
+                          .setPositiveButton(R.string.save, null);
+                  if (cancelable) b.setNegativeButton(R.string.cancel, null);
+                  final AlertDialog dialog = b.create();
+                  dialog.show();
+                  // Override tombol Simpan agar dialog tidak tertutup bila URL tidak valid.
+                  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                      String url = input.getText().toString().trim();
+                      if (url.isEmpty()) { input.setError(getString(R.string.invalid_url)); return; }
+                      if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+                      if (Uri.parse(url).getHost() == null) { input.setError(getString(R.string.invalid_url)); return; }
+                      while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+                      getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL, url).apply();
+                      dialog.dismiss();
+                      errorBox.setVisibility(View.GONE);
+                      web.loadUrl(url);
+                  });
+              }
+
+              private void reload() {
+                  errorBox.setVisibility(View.GONE);
+                  String url = serverUrl();
+                  if (url.isEmpty()) { askServerUrl(false); return; }
+                  web.loadUrl(url);
+              }
+
+              // ---------- Lifecycle ----------
+
+              @Override
+              public void onBackPressed() {
+                  if (errorBox.getVisibility() == View.VISIBLE) {
+                      errorBox.setVisibility(View.GONE);
+                  } else if (web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+                  web.saveState(outState);
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (web != null) {
+                      web.stopLoading();
+                      web.destroy();
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF_NC
+          mkdir -p $(dirname app/src/main/res/values/values.xml)
+          cat > app/src/main/res/values/values.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">NightClip AI</string>
+              <string name="server_title">Alamat server NightClip</string>
+              <string name="server_message">Masukkan URL server NightClip Anda, misalnya https://nama-space.hf.space atau http://192.168.1.10:7860</string>
+              <string name="save">Simpan</string>
+              <string name="cancel">Batal</string>
+              <string name="invalid_url">URL tidak valid. Gunakan awalan http:// atau https://</string>
+              <string name="load_failed">Tidak dapat terhubung ke server.\nPeriksa koneksi internet dan alamat server.</string>
+              <string name="retry">Coba lagi</string>
+              <string name="change_server">Ganti server</string>
+              <string name="download_started">Mengunduh ke folder Download…</string>
+              <string name="download_failed">Gagal memulai unduhan</string>
+              <string name="chooser_title">Pilih video</string>
+
+              <color name="bg">#0B0D14</color>
+              <color name="purple">#9B7BFF</color>
+              <color name="icon_bg">#7654DF</color>
+
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+                  <item name="android:colorAccent">@color/purple</item>
+              </style>
+              <style name="DialogTheme" parent="android:Theme.Material.Dialog.Alert">
+                  <item name="android:colorAccent">@color/purple</item>
+              </style>
+          </resources>
+          EOF_NC
+          mkdir -p $(dirname app/src/main/res/drawable/ic_fg.xml)
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <!-- Bulan sabit -->
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M60,30 A24,24 0 1,0 60,78 A19,19 0 1,1 60,30 Z" />
+              <!-- Segitiga play -->
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M52,43 L70,54 L52,65 Z" />
+          </vector>
+          EOF_NC
+          mkdir -p $(dirname app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml)
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF_NC'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF_NC
+
+      - name: Build debug APK
+        run: gradle assembleDebug -PSERVER_URL="${{ github.event.inputs.server_url }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NightClipAI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
